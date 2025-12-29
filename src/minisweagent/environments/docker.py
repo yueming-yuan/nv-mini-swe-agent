@@ -22,6 +22,8 @@ class DockerEnvironmentConfig:
     """Timeout for executing a single command via the API."""
     eval_timeout: int = 600
     """Timeout for executing the eval via the API."""
+    docker_pull_timeout: int = 600
+    """Timeout for pulling the Docker image."""
     executable: str = "docker"
     """Path to the docker/container executable."""
     run_args: list[str] = field(default_factory=list)
@@ -45,6 +47,15 @@ class DockerEnvironment:
 
     def _start_container(self):
         """Start the Docker container and return the container ID."""
+
+        print(f"Pulling image {self.config.image}... (timeout: {self.config.docker_pull_timeout}s)", flush=True)
+        pull_cmd = [self.config.executable, "pull", self.config.image]
+        subprocess.run(
+            pull_cmd,
+            timeout=600,
+            check=False,
+        )
+
         container_name = f"minisweagent-{uuid.uuid4().hex[:8]}"
         cmd = [
             self.config.executable,
@@ -59,7 +70,7 @@ class DockerEnvironment:
             "sleep",
             self.config.container_timeout,
         ]
-        print(f"Starting container with command: {shlex.join(cmd)}")
+        print(f"Starting container with command: {shlex.join(cmd)}; timeout: 300s")
         result = subprocess.run(
             cmd,
             capture_output=True,

@@ -22,7 +22,7 @@ class DeterministicModel:
         self.cost = 0.0
         self.n_calls = 0
 
-    def query(self, messages: list[dict[str, str]], **kwargs) -> dict:
+    def query(self, messages: list[dict[str, str]], responses: list[dict[str, str]] | None = None, **kwargs) -> dict:
         self.current_index += 1
         output = self.config.outputs[self.current_index]
         if "/sleep" in output:

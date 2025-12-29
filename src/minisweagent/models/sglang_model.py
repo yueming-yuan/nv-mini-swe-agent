@@ -40,19 +40,26 @@ class SglangModel:
                 parts.append(content)
         return "\n\n".join(parts)
 
-    def query(self, messages: list[dict[str, str]], responses: list[dict[str, str]], **kwargs) -> dict:
+    def query(
+        self, 
+        messages: list[dict[str, str]], 
+        responses: list[dict[str, str]] | None = None, 
+        sampling_params: dict[str, Any] | None = None,
+        **kwargs
+    ) -> dict:
         """Query sglang /generate endpoint."""
         text_prompt = self._messages_to_text(messages)
-
+        
+        # Use provided sampling_params or construct from kwargs for backward compatibility
+        if not sampling_params:
+            raise NotImplementedError
+        
+        print(f"sampling_params: {sampling_params}")
+        
         payload = {
             "text": text_prompt,
-            "sampling_params": {
-                "temperature": kwargs.get("temperature", 0.0),
-                "top_p": kwargs.get("top_p", 1.0),
-                "max_new_tokens": kwargs.get("max_new_tokens", 2048),
-                "stop": kwargs.get("stop", []),
-            },
-            "return_logprob": True,
+            "sampling_params": sampling_params,
+            "return_logprob": kwargs.get("return_logprob", True),
         }
 
         response = requests.post(self.generate_url, json=payload, timeout=7200)

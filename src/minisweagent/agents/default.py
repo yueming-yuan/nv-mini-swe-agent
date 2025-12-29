@@ -36,6 +36,7 @@ class AgentConfig:
     step_limit: int = 0
     cost_limit: float = 3.0
     collapse_limit: int = 0
+    continue_on_truncate: bool = False
 
 
 class NonTerminatingException(Exception):
@@ -70,24 +71,63 @@ class CollapseContinued(TerminatingException):
     """Raised when the agent continues to collapse after being warned."""
 
 
+class RolloutAborted(TerminatingException):
+    """Raised when the model generation is aborted by the server."""
+
+
+class RolloutTruncated(TerminatingException):
+    """Raised when the model generation is truncated due to length limit."""
+
+
 class DefaultAgent:
     def __init__(
         self,
         model: Model,
         env: Environment,
         responses_create_params: dict[str, Any] | None,
+        sampling_params: dict[str, Any] | None = None,
         *,
         config_class: Callable = AgentConfig,
         **kwargs,
     ):
         self.config = config_class(**kwargs)
         self.responses_create_params = responses_create_params
+        self.sampling_params = sampling_params or {}
         self.messages: list[dict] = []
         self.responses: list[dict] = []
         self.model = model
         self.env = env
         self.recent_outputs: deque[str] = deque(maxlen=self.config.collapse_limit)
         self.collapse_warnings: int = 0
+        self.truncated: bool = False
+        self.metrics: dict = {}
+
+    def _init_metrics(self):
+        """Initialize metrics tracking"""
+        return {
+            "turns": 0,
+            "model_query_times": [],
+            "env_execution_times": [],
+            "total_start_time": None,
+        }
+
+    def _compute_final_metrics(self) -> dict:
+        """Compute final metrics from collected data"""
+        import time
+        agent_run_time = time.time() - self.metrics["total_start_time"]
+        model_time_sum = sum(self.metrics["model_query_times"])
+        env_time_sum = sum(self.metrics["env_execution_times"])
+        
+        return {
+            "turns": self.metrics["turns"],
+            "tool_calls": len(self.metrics["env_execution_times"]),
+            "agent_run_time": agent_run_time,  # Time without eval
+            "model_query_time_sum": model_time_sum,
+            "env_execution_time_sum": env_time_sum,
+            "time_per_turn": agent_run_time / max(self.metrics["turns"], 1),
+            "model_query_time_avg": model_time_sum / max(len(self.metrics["model_query_times"]), 1),
+            "env_execution_time_avg": env_time_sum / max(len(self.metrics["env_execution_times"]), 1),
+        }
 
     def render_template(self, template: str, **kwargs) -> str:
         cs = asdict(self.config) | asdict(self.env.config) | asdict(self.model.config) | platform.uname()._asdict()
@@ -115,10 +155,14 @@ class DefaultAgent:
         else:
             self.collapse_warnings = 0
 
-    def run(self, task: str) -> tuple[str, str]:
-        """Run step() until agent is finished. Return exit status & message"""
+    def run(self, task: str) -> tuple[str, str, dict]:
+        """Run step() until agent is finished. Return exit status, message, and metrics"""
+        import time
         self.messages = []
         self.collapse_warnings = 0
+        self.truncated = False
+        self.metrics = self._init_metrics()
+        self.metrics["total_start_time"] = time.time()
         if (
             self.responses_create_params
             and "input" in self.responses_create_params
@@ -137,7 +181,10 @@ class DefaultAgent:
                 self.add_message("user", str(e))
             except TerminatingException as e:
                 self.add_message("user", str(e))
-                return type(e).__name__, str(e)
+                final_metrics = self._compute_final_metrics()
+                if self.truncated:
+                    return "RolloutTruncated", str(e), final_metrics
+                return type(e).__name__, str(e), final_metrics
 
     def step(self) -> dict:
         """Query the LM, execute the action, return the observation."""
@@ -145,19 +192,36 @@ class DefaultAgent:
 
     def query(self) -> dict:
         """Query the model and return the response."""
+        import time
         if 0 < self.config.step_limit <= self.model.n_calls or 0 < self.config.cost_limit <= self.model.cost:
             raise LimitsExceeded()
 
-        # Support temperature and top_p
-        kwargs = {
-            key: self.responses_create_params[key]
-            for key in ["temperature", "top_p"]
-            if key in self.responses_create_params
-        }
+        # Track model query time
+        query_start = time.time()
+        response = self.model.query(
+            self.messages, 
+            self.responses, 
+            sampling_params=self.sampling_params
+        )
+        query_time = time.time() - query_start
+        
+        self.metrics["model_query_times"].append(query_time)
+        self.metrics["turns"] += 1
 
-        response = self.model.query(self.messages, self.responses, **kwargs)
+        meta_info = response.get("response_obj", {}).get("meta_info", {})
+        finish_reason_type = meta_info.get("finish_reason", {}).get("type")
+        
         self.add_message("assistant", response["content"])
         self.responses.append(response["response_obj"])
+        
+        if finish_reason_type == "abort":
+            raise RolloutAborted("Rollout was aborted by the server")
+        
+        if finish_reason_type == "length":
+            self.truncated = True
+            if not self.config.continue_on_truncate:
+                raise RolloutTruncated("Rollout was truncated due to length limit")
+        
         return response
 
     def get_observation(self, response: dict) -> dict:
@@ -177,15 +241,25 @@ class DefaultAgent:
         raise FormatError(self.render_template(self.config.format_error_template, actions=actions))
 
     def execute_action(self, action: dict) -> dict:
+        import time
+        exec_start = time.time()
+        
         try:
             output = self.env.execute(action["action"])
         except subprocess.TimeoutExpired as e:
+            exec_time = time.time() - exec_start
+            self.metrics["env_execution_times"].append(exec_time)
             output = e.output.decode("utf-8", errors="replace") if e.output else ""
             raise ExecutionTimeoutError(
                 self.render_template(self.config.timeout_template, action=action, output=output)
             )
         except TimeoutError:
+            exec_time = time.time() - exec_start
+            self.metrics["env_execution_times"].append(exec_time)
             raise ExecutionTimeoutError(self.render_template(self.config.timeout_template, action=action, output=""))
+        
+        exec_time = time.time() - exec_start
+        self.metrics["env_execution_times"].append(exec_time)
 
         if output.get("output", None):
             lines = output.get("output", "").lstrip().splitlines()

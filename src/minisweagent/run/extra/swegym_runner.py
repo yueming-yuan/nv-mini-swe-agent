@@ -161,6 +161,7 @@ def process_instance(
     base_url: str,
     env_cls: SingularityEnvironment | DockerEnvironment,
     responses_create_params: dict[str, Any],
+    sampling_params: dict[str, Any],
     cache_dir_template: str | None,
     run_id: str,
     subset: str,
@@ -223,6 +224,7 @@ def process_instance(
             model,
             env,
             responses_create_params,
+            sampling_params=sampling_params,
             progress_manager=progress_manager,
             instance_id=instance_id,
             **agent_config,
@@ -230,12 +232,14 @@ def process_instance(
 
         print(f"[EVAL]{instance_id} Running agent...", flush=True)
         if not run_golden:
-            exit_status, result = agent.run(task)
+            exit_status, result, agent_metrics = agent.run(task)
         else:
             exit_status, result = "Gold Patch Applied", instance.get("patch", "")
+            agent_metrics = {}
 
         print(f"[EVAL]{instance_id} Running eval", flush=True)
 
+        eval_start = time.time()
         eval_report = run_eval(
             instance=instance,
             env=env,
@@ -244,8 +248,23 @@ def process_instance(
             run_id=run_id,
             is_golden=run_golden,
         )
+        eval_time = time.time() - eval_start
+        
+        if agent_metrics:
+            agent_metrics["eval_time"] = eval_time
+            agent_run_time = agent_metrics.get("agent_run_time", 0)
+            total_time = agent_run_time + eval_time
+            agent_metrics["total_time"] = total_time
+
+            agent_metrics["model_time_ratio"] = agent_metrics.get("model_query_time_sum", 0) / max(total_time, 1e-6)
+            agent_metrics["env_time_ratio"] = agent_metrics.get("env_execution_time_sum", 0) / max(total_time, 1e-6)
+            agent_metrics["eval_time_ratio"] = eval_time / max(total_time, 1e-6)
         print(f"[EVAL]{instance_id} Eval completed", flush=True)
 
+        extra_info = {
+            "agent_metrics": agent_metrics,
+        }
+        
         data = save_traj(
             agent,
             instance_dir / f"{instance_id}_{run_id}.traj.json",
@@ -319,6 +338,7 @@ def _main(
     instance_id: str = "",
     instance_dict: str | dict = None,
     responses_create_params: str = "",
+    sampling_params: str = "",
     cache_dir_template: str | None = None,
     run_golden: bool = False,
     step_timeout: int = 600,
@@ -328,6 +348,8 @@ def _main(
 ):
     if responses_create_params:
         responses_create_params = json.loads(responses_create_params)
+    if sampling_params:
+        sampling_params = json.loads(sampling_params)
 
     run_id = f"{int(time.time())}_{str(uuid.uuid4())}"
     env_cls = ENV_MAP[env]
@@ -390,6 +412,7 @@ def _main(
                 base_url,
                 env_cls,
                 responses_create_params,
+                sampling_params,
                 cache_dir_template,
                 run_id,
                 subset,

@@ -12,8 +12,8 @@ class AnthropicModel(LitellmModel):
     if running with multiple agents in parallel threads.
     """
 
-    def query(self, messages: list[dict], **kwargs) -> dict:
+    def query(self, messages: list[dict], responses: list[dict[str, str]] | None = None, **kwargs) -> dict:
         api_key = None
         if rotating_keys := os.getenv("ANTHROPIC_API_KEYS"):
             api_key = get_key_per_thread(rotating_keys.split("::"))
-        return super().query(set_cache_control(messages), api_key=api_key, **kwargs)
+        return super().query(set_cache_control(messages), responses, api_key=api_key, **kwargs)

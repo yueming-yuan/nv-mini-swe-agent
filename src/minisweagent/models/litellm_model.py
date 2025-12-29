@@ -40,7 +40,10 @@ class LitellmModel:
         if self.config.litellm_model_registry is not None:
             litellm.utils.register_model(json.loads(Path(self.config.litellm_model_registry).read_text()))
 
-    def _add_tokens_ids_to_messages(self, messages: list[dict[str, str]], responses: list[dict[str, str]]):
+    def _add_tokens_ids_to_messages(self, messages: list[dict[str, str]], responses: list[dict[str, str]] | None = None):
+        if responses is None:
+            return messages
+            
         processed_messages = []
         responses_idx = 0
         for message in messages:
@@ -48,13 +51,14 @@ class LitellmModel:
                 processed_messages.append(message)
             elif message["role"] == "assistant":
                 assistant_message = message.copy()
-                response = responses[responses_idx]
-                if response.get("provider_specific_fields", {}):
-                    provider_specific_fields = response["provider_specific_fields"]
-                    for key in ["prompt_token_ids", "generation_token_ids", "generation_log_probs"]:
-                        if key in provider_specific_fields:
-                            assistant_message[key] = provider_specific_fields[key]
-                responses_idx += 1
+                if responses_idx < len(responses):
+                    response = responses[responses_idx]
+                    if response.get("provider_specific_fields", {}):
+                        provider_specific_fields = response["provider_specific_fields"]
+                        for key in ["prompt_token_ids", "generation_token_ids", "generation_log_probs"]:
+                            if key in provider_specific_fields:
+                                assistant_message[key] = provider_specific_fields[key]
+                    responses_idx += 1
                 processed_messages.append(assistant_message)
 
         return processed_messages
@@ -75,7 +79,7 @@ class LitellmModel:
             )
         ),
     )
-    def _query(self, messages: list[dict[str, str]], responses: list[dict[str, str]], **kwargs):
+    def _query(self, messages: list[dict[str, str]], responses: list[dict[str, str]] | None = None, **kwargs):
         try:
             raw_cookie = (
                 self.response_headers.get(SET_COOKIE_ID)
@@ -102,7 +106,7 @@ class LitellmModel:
             e.message += " You can permanently set your API key with `mini-extra config set KEY VALUE`."
             raise e
 
-    def query(self, messages: list[dict[str, str]], responses: list[dict[str, str]], **kwargs) -> dict:
+    def query(self, messages: list[dict[str, str]], responses: list[dict[str, str]] | None = None, **kwargs) -> dict:
         response = self._query(messages, responses, **kwargs)
         if hasattr(response.choices[0].message, "provider_specific_fields"):
             provider_specific_fields = response.choices[0].message.provider_specific_fields
